@@ -152,6 +152,9 @@ pub struct UiState {
     pub drag: Option<(Target, Rect)>,
     /// The slider the keyboard controls.
     pub focus: Option<Target>,
+    /// Draw the focus ring. Set by keyboard use, cleared by the mouse, so clicking a
+    /// slider does not leave a ring behind.
+    pub focus_visible: bool,
     pub scroll: f32,
 }
 
@@ -335,7 +338,7 @@ impl Builder<'_> {
         let t = self.view.theme;
         let value = clamp01(value);
         let hot = self.is_hot(&target);
-        let focused = self.state.focus.as_ref() == Some(&target);
+        let focused = self.state.focus_visible && self.state.focus.as_ref() == Some(&target);
         let cy = row_y + row_h / 2.0;
         let track = self.rect(x0, cy - 2.0, x1 - x0, 4.0);
         self.fill(track, 2.0, t.track);
@@ -487,7 +490,8 @@ impl Builder<'_> {
             flow == Flow::Output && snapshot.routing_available && snapshot.outputs.len() > 1;
         for (ai, app) in device.apps.iter().enumerate() {
             // System sounds always follow the default device; Windows cannot move them.
-            let can_route = can_route && app.key != "system";
+            // The row keeps the button's space so the numbers stay in one column.
+            let routable = can_route && app.key != "system";
             let y = self.y;
             let slider = Target::AppSlider {
                 device: index,
@@ -545,7 +549,7 @@ impl Builder<'_> {
                 slider,
             );
             self.value_label(x1 + 8.0, y, APP_ROW, app.volume, app.muted, hot);
-            if can_route {
+            if routable {
                 let button = self.rect(WIDTH - PAD - 24.0, y + 4.0, 24.0, 24.0);
                 let route_hot = self.is_hot(&route);
                 if route_hot {
@@ -755,6 +759,7 @@ pub fn handle(
                 (Target::DeviceSlider { .. } | Target::AppSlider { .. }, Some(track)) => {
                     out.extend(changed_volume(snapshot, &target, value_at(&track, x)));
                     state.focus = Some(target.clone());
+                    state.focus_visible = false;
                     state.drag = Some((target, track));
                     out.push(Action::Redraw);
                 }
@@ -837,10 +842,12 @@ pub fn handle(
                         (Some(i), _) => i.saturating_sub(1),
                     };
                     state.focus = Some(sliders[next].clone());
+                    state.focus_visible = true;
                     out.push(Action::Redraw);
                 }
             }
             Key::Left | Key::Right => {
+                state.focus_visible = state.focus.is_some();
                 if let Some(target) = &state.focus {
                     if let Some(current) = slider_value(snapshot, target) {
                         let delta = if key == Key::Right { step } else { -step };
@@ -1231,6 +1238,46 @@ mod tests {
                 flow: Flow::Input,
                 device: 0
             })
+        );
+    }
+
+    #[test]
+    fn focus_ring_shows_for_the_keyboard_only() {
+        let mut rig = Rig::new();
+        let track = rig.hit(SPOTIFY).track.unwrap();
+        rig.send(Event::MouseDown {
+            x: track.x + 10.0,
+            y: track.y,
+        });
+        rig.send(Event::MouseUp);
+        assert_eq!(rig.state.focus, Some(SPOTIFY));
+        assert!(!rig.state.focus_visible, "a click must not leave a ring");
+        rig.send(Event::Key(Key::Right));
+        assert!(
+            rig.state.focus_visible,
+            "arrow keys show which slider they move"
+        );
+    }
+
+    #[test]
+    fn value_labels_share_one_column_per_device() {
+        let rig = Rig::new();
+        let f = rig.frame();
+        let right_edge = |label: &str| {
+            f.cmds.iter().find_map(|c| match c {
+                DrawCmd::Text {
+                    rect,
+                    text,
+                    align: Align::Right,
+                    ..
+                } if text == label => Some(rect.x + rect.w),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            right_edge("80"),
+            right_edge("30"),
+            "Spotify and System sounds line up"
         );
     }
 

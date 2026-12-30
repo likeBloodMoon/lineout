@@ -223,7 +223,14 @@ pub fn frames(theme: &Theme, scale: f32, fps: u32) -> Vec<Frame> {
         p.snap = p.backend.snapshot().unwrap_or_default();
         p.state.hover = None;
     }
-    p.wait(1.2);
+    p.wait(0.3);
+    // Follow the app to its new home so the move is easy to see.
+    if let Some((device, app)) = p.app("c:\\games\\acs.exe") {
+        if let Some(point) = p.center_of(&Target::AppSlider { device, app }) {
+            p.glide(point, 0.5);
+        }
+    }
+    p.wait(0.9);
 
     p.caption = "Switch the default device in one click";
     p.click(

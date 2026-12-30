@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
 lineout-core = { path = "../lineout-core" }
 
 [target.'cfg(windows)'.dependencies.windows]

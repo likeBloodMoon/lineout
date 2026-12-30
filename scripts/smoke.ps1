@@ -35,6 +35,90 @@ foreach ($round in 1..3) {
     Measure-Memory "idle after close ($round)"
 }
 
+# Drive the real window the way a person would, with mouse and keyboard messages, and
+# check through a separate process that the sound card really changed. The first output
+# device is put back to where it was found.
+Add-Type -AssemblyName System.Drawing
+Add-Type -Namespace Win -Name Api -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+'@
+
+function First-Output {
+    $file = Join-Path $Out 'state.txt'
+    $p = Start-Process -FilePath $Exe -ArgumentList '--selftest', $file -PassThru -Wait
+    if ($p.ExitCode -ne 0) { throw "selftest exited with $($p.ExitCode)" }
+    $lines = Get-Content $file
+    $at = [array]::IndexOf($lines, ($lines | Where-Object { $_ -match '^outputs: ' } | Select-Object -First 1))
+    if ($lines[$at] -eq 'outputs: 0') { return $null }
+    return $lines[$at + 1]
+}
+
+$before = First-Output
+if ($null -eq $before) {
+    'no output device: skipped the click-through test' | Tee-Object -FilePath $report -Append
+} else {
+    Send '--toggle'
+    Start-Sleep -Seconds 2
+    $window = [Win.Api]::FindWindow('LineoutFlyout', $null)
+    if ($window -eq [IntPtr]::Zero) { throw 'the flyout window did not open' }
+    $rect = New-Object 'Win.Api+RECT'
+    [Win.Api]::GetWindowRect($window, [ref]$rect) | Out-Null
+    $width = $rect.Right - $rect.Left
+    $height = $rect.Bottom - $rect.Top
+    $scale = $width / 372.0
+    "flyout window ${width}x${height} at $($rect.Left),$($rect.Top), visible: $([Win.Api]::IsWindowVisible($window))" |
+        Tee-Object -FilePath $report -Append
+    try {
+        $bitmap = New-Object System.Drawing.Bitmap $width, $height
+        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+        $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size)
+        $bitmap.Save((Join-Path $Out 'live-flyout.png'))
+    } catch {
+        "could not capture the screen: $($_.Exception.Message)" | Tee-Object -FilePath $report -Append
+    }
+
+    function Post([uint32]$Message, [int]$W, [double]$X, [double]$Y) {
+        $l = (([int]($Y * $scale)) -shl 16) -bor ([int]($X * $scale))
+        [Win.Api]::PostMessage($window, $Message, [IntPtr]$W, [IntPtr]$l) | Out-Null
+    }
+    function Click([double]$X, [double]$Y) {
+        Post 0x0200 0 $X $Y   # WM_MOUSEMOVE
+        Post 0x0201 1 $X $Y   # WM_LBUTTONDOWN
+        Post 0x0202 0 $X $Y   # WM_LBUTTONUP
+        Start-Sleep -Milliseconds 700
+    }
+    function Expect([string]$Pattern, [string]$What) {
+        $now = First-Output
+        if ($now -notmatch $Pattern) { throw "$What: expected /$Pattern/, the device reports: $now" }
+        "ok  $What -> $($now.Trim())" | Tee-Object -FilePath $report -Append
+    }
+
+    # The first device's slider runs from x=48 to x=316 (at 100% scaling), centred on y=83.
+    Click 182 83
+    Expect ': 50%' 'click the middle of the slider'
+    Click 24 83
+    Expect ': 50%, muted' 'click the speaker button'
+    Click 24 83
+    Expect ': 50%, \d' 'click it again to unmute'
+    Post 0x0100 0x28 0 0      # Down arrow: focus the first slider
+    foreach ($i in 1..5) { Post 0x0100 0x25 0 0 }   # Left arrow five times, 2% each
+    Start-Sleep -Milliseconds 700
+    Expect ': 40%' 'five presses of the left arrow'
+    Click 315.9 83
+    Expect ': 100%' 'click the right end of the slider'
+    Post 0x0100 0x1B 0 0      # Escape
+    Start-Sleep -Seconds 1
+    if ([Win.Api]::FindWindow('LineoutFlyout', $null) -ne [IntPtr]::Zero) { throw 'Escape did not close the flyout' }
+    'ok  Escape closes the flyout' | Tee-Object -FilePath $report -Append
+    $after = First-Output
+    if ($after -ne $before) { throw "device not restored: was '$before', now '$after'" }
+    'ok  device left exactly as found' | Tee-Object -FilePath $report -Append
+}
+
 # A second copy must leave at once and not disturb the first.
 $second = Start-Process -FilePath $Exe -PassThru
 if (-not $second.WaitForExit(5000)) { $second.Kill(); throw 'a second copy kept running' }

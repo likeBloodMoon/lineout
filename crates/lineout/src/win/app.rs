@@ -422,6 +422,12 @@ pub fn show_menu(owner: HWND, at: POINT) {
             }
             _ => {}
         }
+        // Opened from the tray, the menu took the focus away from an open flyout.
+        // SAFETY: plain Win32 query.
+        let foreground = unsafe { GetForegroundWindow() };
+        if app.flyout.as_ref().is_some_and(|f| f.hwnd != foreground) {
+            flyout::close(app);
+        }
         flyout::refresh(app);
         app.release_if_idle();
     });
