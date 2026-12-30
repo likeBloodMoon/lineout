@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  core:
+    name: Core (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+
+  windows:
+    name: App (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Virtual sound card
+        id: soundcard
+        continue-on-error: true
+        uses: LABSN/sound-ci-helpers@v1
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Find the sound card
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Start-Service Audiosrv -ErrorAction SilentlyContinue
+          $p = Start-Process target/release/lineout.exe -ArgumentList '--selftest','out/selftest.txt' -PassThru -Wait
+          Get-Content out/selftest.txt -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "selftest exited with $($p.ExitCode)" }
+          $outputs = [int]((Select-String -Path out/selftest.txt -Pattern '^outputs: (\d+)').Matches[0].Groups[1].Value)
+          if ($outputs -gt 0) { "LINEOUT_REQUIRE_AUDIO=1" >> $env:GITHUB_ENV } else { Write-Warning 'No output device: audio tests will be skipped' }
+          "sound card step: ${{ steps.soundcard.outcome }}, outputs: $outputs" | Tee-Object out/audio.txt
+
+      - name: Test
+        shell: pwsh
+        run: |
+          cargo test --release --workspace --locked -- --test-threads=1 --nocapture 2>&1 | Tee-Object out/test.log
+          if ($LASTEXITCODE -ne 0) { throw "tests failed" }
+
+      - name: Smoke test and memory
+        shell: pwsh
+        run: ./scripts/smoke.ps1 -Exe (Resolve-Path target/release/lineout.exe) -Out out
+
+      - name: Images
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path target/release/lineout.exe).Path
+          function Run($arguments) {
+            $p = Start-Process $exe -ArgumentList $arguments -PassThru -Wait
+            if ($p.ExitCode -ne 0) { throw "lineout $arguments exited with $($p.ExitCode)" }
+          }
+          Run @('--screenshot','out/flyout-dark.png')
+          Run @('--screenshot','out/flyout-light.png','--light')
+          if ('${{ matrix.os }}' -eq 'windows-2025') {
+            Run @('--demo-frames','out/frames','--scale','1.5','--fps','15')
+            Compress-Archive -Path out/frames/* -DestinationPath out/frames.zip
+            Remove-Item -Recurse out/frames
+          }
+          Copy-Item target/release/lineout.exe out/lineout.exe
+          "{0:N0} bytes" -f (Get-Item out/lineout.exe).Length | Tee-Object out/size.txt
+
+      - name: Publish results
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p out && echo "${{ github.sha }}" > out/sha.txt && echo "${{ job.status }}" > out/status.txt
+          cd out
+          git init -q -b results
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A && git commit -q -m "CI results for ${{ github.sha }}"
+          git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" results:ci-out-${{ matrix.os }}
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [core, windows]
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "lineout-${{ github.ref_name }}-windows-x64"
+          New-Item -ItemType Directory $name | Out-Null
+          Copy-Item target/release/lineout.exe, LICENSE, README.md $name
+          Compress-Archive -Path $name -DestinationPath "$name.zip"
+          (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower() + "  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            lineout-*.zip
+            lineout-*.zip.sha256
+          generate_release_notes: false
+          body_path: docs/RELEASE_NOTES.md
