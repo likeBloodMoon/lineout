@@ -5,6 +5,11 @@ param(
     [Parameter(Mandatory = $true)][string]$Out
 )
 $ErrorActionPreference = 'Stop'
+trap {
+    "FAILED: $_" | Out-File -FilePath (Join-Path $Out 'memory.txt') -Append
+    Get-Process lineout -ErrorAction SilentlyContinue | Stop-Process -Force
+    break
+}
 New-Item -ItemType Directory -Force $Out | Out-Null
 $report = Join-Path $Out 'memory.txt'
 Remove-Item $report -ErrorAction SilentlyContinue
@@ -40,7 +45,7 @@ foreach ($round in 1..3) {
 # device is put back to where it was found.
 Add-Type -AssemblyName System.Drawing
 Add-Type -Namespace Win -Name Api -MemberDefinition @'
-[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, IntPtr title);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
@@ -63,7 +68,7 @@ if ($null -eq $before) {
 } else {
     Send '--toggle'
     Start-Sleep -Seconds 2
-    $window = [Win.Api]::FindWindow('LineoutFlyout', $null)
+    $window = [Win.Api]::FindWindow('LineoutFlyout', [IntPtr]::Zero)
     if ($window -eq [IntPtr]::Zero) { throw 'the flyout window did not open' }
     $rect = New-Object 'Win.Api+RECT'
     [Win.Api]::GetWindowRect($window, [ref]$rect) | Out-Null
@@ -112,7 +117,7 @@ if ($null -eq $before) {
     Expect ': 100%' 'click the right end of the slider'
     Post 0x0100 0x1B 0 0      # Escape
     Start-Sleep -Seconds 1
-    if ([Win.Api]::FindWindow('LineoutFlyout', $null) -ne [IntPtr]::Zero) { throw 'Escape did not close the flyout' }
+    if ([Win.Api]::FindWindow('LineoutFlyout', [IntPtr]::Zero) -ne [IntPtr]::Zero) { throw 'Escape did not close the flyout' }
     'ok  Escape closes the flyout' | Tee-Object -FilePath $report -Append
     $after = First-Output
     if ($after -ne $before) { throw "device not restored: was '$before', now '$after'" }
