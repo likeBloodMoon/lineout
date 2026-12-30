@@ -8,6 +8,7 @@ pub mod backend;
 pub mod cli;
 pub mod config;
 pub mod demo;
+pub mod eq;
 pub mod hotkey;
 pub mod model;
 pub mod names;
