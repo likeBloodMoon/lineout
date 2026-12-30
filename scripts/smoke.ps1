@@ -109,8 +109,8 @@ if ($null -eq $before) {
     Expect ': 50%, muted' 'click the speaker button'
     Click 24 83
     Expect ': 50%, \d' 'click it again to unmute'
-    Post 0x0100 0x28 0 0      # Down arrow: focus the first slider
-    foreach ($i in 1..5) { Post 0x0100 0x25 0 0 }   # Left arrow five times, 2% each
+    # The slider that was clicked has the keyboard focus: Left arrow five times, 2% each.
+    foreach ($i in 1..5) { Post 0x0100 0x25 0 0 }
     Start-Sleep -Milliseconds 700
     Expect ': 40%' 'five presses of the left arrow'
     Click 315.9 83
