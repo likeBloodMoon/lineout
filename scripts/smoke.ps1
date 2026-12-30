@@ -93,7 +93,7 @@ if ($null -eq $before) {
     }
     function Expect([string]$Pattern, [string]$What) {
         $now = First-Output
-        if ($now -notmatch $Pattern) { throw "$What: expected /$Pattern/, the device reports: $now" }
+        if ($now -notmatch $Pattern) { throw "${What}: expected /$Pattern/, the device reports: $now" }
         "ok  $What -> $($now.Trim())" | Tee-Object -FilePath $report -Append
     }
 
