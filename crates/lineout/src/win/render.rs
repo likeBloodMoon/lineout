@@ -13,12 +13,12 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
-    ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
+    ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+    D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_FEATURE_LEVEL_DEFAULT, D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat,
@@ -49,6 +49,11 @@ pub struct Renderer {
     dwrite: IDWriteFactory,
     icon_font: Option<PCWSTR>,
     formats: HashMap<FormatKey, IDWriteTextFormat>,
+    /// App key -> square premultiplied BGRA pixels.
+    icons: HashMap<String, (u32, Vec<u8>)>,
+    /// Icons uploaded to the current render target. Direct2D bitmaps belong to the target
+    /// that made them, so this is emptied whenever a new target is created.
+    bitmaps: HashMap<String, ID2D1Bitmap>,
 }
 
 fn color(c: Color) -> D2D1_COLOR_F {
@@ -117,16 +122,65 @@ impl Renderer {
                 dwrite,
                 icon_font,
                 formats: HashMap::new(),
+                icons: HashMap::new(),
+                bitmaps: HashMap::new(),
             })
         }
     }
 
+    pub fn has_icon(&self, app_key: &str) -> bool {
+        self.icons.contains_key(app_key)
+    }
+
+    /// Register an app's icon: `size` x `size` premultiplied BGRA pixels.
+    pub fn set_icon(&mut self, app_key: &str, size: u32, bgra: &[u8]) {
+        if size > 0 && bgra.len() == (size * size * 4) as usize {
+            self.icons
+                .insert(app_key.to_string(), (size, bgra.to_vec()));
+            self.bitmaps.remove(app_key);
+        }
+    }
+
+    fn bitmap(&mut self, target: &ID2D1RenderTarget, app_key: &str) -> Option<ID2D1Bitmap> {
+        if let Some(bitmap) = self.bitmaps.get(app_key) {
+            return Some(bitmap.clone());
+        }
+        let (size, pixels) = self.icons.get(app_key)?;
+        let properties = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let extent = D2D_SIZE_U {
+            width: *size,
+            height: *size,
+        };
+        // SAFETY: `pixels` holds size*size*4 bytes (checked in `set_icon`) and the pitch
+        // passed matches; Direct2D copies the data during the call.
+        let bitmap = unsafe {
+            target.CreateBitmap(
+                extent,
+                Some(pixels.as_ptr() as *const std::ffi::c_void),
+                size * 4,
+                &properties,
+            )
+        }
+        .ok()?;
+        self.bitmaps.insert(app_key.to_string(), bitmap.clone());
+        Some(bitmap)
+    }
+
+    /// A render target for a window. Icons are uploaded again for each new target.
     pub fn window_target(
-        &self,
+        &mut self,
         hwnd: HWND,
         width: u32,
         height: u32,
     ) -> Result<ID2D1HwndRenderTarget> {
+        self.bitmaps.clear();
         let properties = D2D1_HWND_RENDER_TARGET_PROPERTIES {
             hwnd,
             pixelSize: D2D_SIZE_U { width, height },
@@ -272,6 +326,21 @@ impl Renderer {
                             );
                         }
                     }
+                    DrawCmd::AppIcon {
+                        rect: r,
+                        key,
+                        opacity,
+                    } => {
+                        if let Some(bitmap) = self.bitmap(target, key) {
+                            target.DrawBitmap(
+                                &bitmap,
+                                Some(&rect(r)),
+                                *opacity,
+                                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                                None,
+                            );
+                        }
+                    }
                     DrawCmd::PushClip(r) => {
                         target.PushAxisAlignedClip(&rect(r), D2D1_ANTIALIAS_MODE_ALIASED);
                         clips += 1;
@@ -308,7 +377,10 @@ impl Renderer {
             let target = self
                 .d2d
                 .CreateWicBitmapRenderTarget(&bitmap, &target_properties(true))?;
-            self.draw(&target, frame)?;
+            self.bitmaps.clear();
+            let drawn = self.draw(&target, frame);
+            self.bitmaps.clear();
+            drawn?;
             drop(target);
 
             let stream = wic.CreateStream()?;

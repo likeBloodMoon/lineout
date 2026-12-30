@@ -156,6 +156,21 @@ impl Flyout {
     }
 }
 
+/// Hand the renderer the icon of every app in the snapshot that it has not seen yet.
+fn sync_icons(flyout: &mut Flyout, backend: &super::audio::WasapiBackend) {
+    for app in flyout.snapshot.outputs.iter().flat_map(|d| d.apps.iter()) {
+        if app.has_icon && !flyout.renderer.has_icon(&app.key) {
+            if let Some(icon) = backend.icon(&app.key) {
+                flyout.renderer.set_icon(&app.key, icon.size, &icon.bgra);
+            }
+        }
+    }
+}
+
+fn icon_size(scale: f32) -> u32 {
+    (ui::TILE * scale).round() as u32
+}
+
 pub fn arrow_cursor() -> HCURSOR {
     // SAFETY: loading a stock cursor.
     unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default()
@@ -226,7 +241,10 @@ pub fn open(app: &mut App) {
     };
     let snapshot = app
         .backend()
-        .and_then(|b| b.snapshot().ok())
+        .and_then(|b| {
+            b.icon_size = icon_size(scale);
+            b.snapshot().ok()
+        })
         .unwrap_or_default();
     let renderer = match Renderer::new() {
         Ok(renderer) => renderer,
@@ -252,6 +270,9 @@ pub fn open(app: &mut App) {
         ticks: 0,
         tracking_mouse: false,
     };
+    if let Some(backend) = app.backend.as_ref() {
+        sync_icons(&mut flyout, backend);
+    }
     flyout.rebuild(app.config.show_inputs);
     let (w, h) = flyout.size();
     let (x, y) = flyout.position();
@@ -306,14 +327,20 @@ pub fn close(app: &mut App) {
 
 /// Re-read devices and apps after something changed outside the flyout's own input.
 pub fn refresh(app: &mut App) {
-    if app.flyout.is_none() {
+    let Some(scale) = app.flyout.as_ref().map(|f| f.scale) else {
         return;
-    }
-    let snapshot = app.backend().and_then(|b| b.snapshot().ok());
+    };
+    let snapshot = app.backend().and_then(|b| {
+        b.icon_size = icon_size(scale);
+        b.snapshot().ok()
+    });
     let show_inputs = app.config.show_inputs;
     if let (Some(flyout), Some(snapshot)) = (app.flyout.as_mut(), snapshot) {
         let before = flyout.size();
         flyout.snapshot = snapshot;
+        if let Some(backend) = app.backend.as_ref() {
+            sync_icons(flyout, backend);
+        }
         flyout.rebuild(show_inputs);
         if flyout.size() != before {
             flyout.fit();

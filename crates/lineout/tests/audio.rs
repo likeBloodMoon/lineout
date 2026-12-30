@@ -7,7 +7,7 @@
 mod common;
 
 use common::{audio_required, Session, SilentStream};
-use lineout::win::audio::WasapiBackend;
+use lineout::win::audio::{extract_icon, WasapiBackend};
 use lineout_core::backend::AudioBackend;
 use lineout_core::model::{App, Device, Flow, Snapshot};
 use std::time::{Duration, Instant};
@@ -334,4 +334,64 @@ fn bad_requests_are_errors_not_crashes() {
     assert!(
         close(after.volume, device.volume) && after.muted == device.muted && after.id == device.id
     );
+}
+
+#[test]
+fn icons_come_out_of_real_executables_at_the_size_asked_for() {
+    let _session = Session::start();
+    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let explorer = format!("{windows}\\explorer.exe");
+    for size in [22u32, 33, 44, 64] {
+        let icon = extract_icon(&explorer, size).expect("explorer.exe has an icon");
+        assert_eq!(icon.size, size);
+        assert_eq!(icon.bgra.len(), (size * size * 4) as usize);
+        let opaque = icon
+            .bgra
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .filter(|a| **a == 255)
+            .count();
+        assert!(
+            opaque > (size * size / 10) as usize,
+            "only {opaque} opaque pixels at {size}px"
+        );
+        // Premultiplied: no colour channel may exceed its alpha.
+        assert!(icon
+            .bgra
+            .chunks(4)
+            .all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
+    }
+}
+
+#[test]
+fn files_without_an_icon_fall_back_quietly() {
+    let _session = Session::start();
+    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    assert!(extract_icon("C:\\no\\such\\program.exe", 32).is_none());
+    assert!(extract_icon(&format!("{windows}\\win.ini"), 32).is_none());
+    assert!(extract_icon("", 32).is_none());
+    assert!(extract_icon(&format!("C:\\{}.exe", "x".repeat(300)), 32).is_none());
+    assert!(extract_icon(&format!("{windows}\\explorer.exe"), 0).is_none());
+    assert!(extract_icon(&format!("{windows}\\explorer.exe"), 4096).is_none());
+}
+
+#[test]
+fn a_snapshot_only_extracts_icons_when_asked() {
+    let _session = Session::start();
+    let Some((mut backend, _)) = backend() else {
+        return;
+    };
+    let _stream = SilentStream::open().expect("silent stream");
+    let (_, app) = own_app(&mut backend).expect("listed");
+    assert!(
+        !app.has_icon,
+        "icon_size is zero by default, so nothing is extracted"
+    );
+    assert!(backend.icon(&app.key).is_none());
+    backend.icon_size = 32;
+    let (_, app) = own_app(&mut backend).expect("listed");
+    // The test executable has no icon resource; what matters is that asking is harmless
+    // and the answer is consistent.
+    assert_eq!(app.has_icon, backend.icon(&app.key).is_some());
 }

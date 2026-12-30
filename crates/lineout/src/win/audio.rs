@@ -12,6 +12,10 @@ use std::ffi::c_void;
 use windows::core::{Interface, GUID, PCWSTR, PWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{CloseHandle, S_OK};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
+};
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::{
     eCapture, eCommunications, eConsole, eMultimedia, eRender, AudioSessionStateExpired, EDataFlow,
@@ -22,10 +26,11 @@ use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
 use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToString};
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, STGM_READ};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, CLSCTX_INPROC_SERVER, STGM_READ};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, PrivateExtractIconsW, HICON};
 
 /// Passed with every change we make, so other mixers can tell who made it.
 const CONTEXT: GUID = GUID::from_u128(0x6c1a0e55_7b0e_4d7c_9a57_4c696e656f75);
@@ -39,6 +44,12 @@ fn dataflow(flow: Flow) -> EDataFlow {
         Flow::Output => eRender,
         Flow::Input => eCapture,
     }
+}
+
+/// An app icon as square, premultiplied BGRA pixels, ready for Direct2D.
+pub struct IconPixels {
+    pub size: u32,
+    pub bgra: Vec<u8>,
 }
 
 struct Session {
@@ -65,6 +76,11 @@ pub struct WasapiBackend {
     devices: Vec<DeviceEntry>,
     /// Executable path -> display name; looking up version resources is slow.
     names: HashMap<String, String>,
+    /// App key -> icon, or `None` when the executable has none we can read.
+    icons: HashMap<String, Option<IconPixels>>,
+    /// Side of the icons to extract, in pixels. Zero (the default) skips icons, which is
+    /// what hotkeys and the tray menu want.
+    pub icon_size: u32,
     /// Also move the "communications" role when the default output changes.
     pub switch_communications: bool,
 }
@@ -81,8 +97,15 @@ impl WasapiBackend {
             router: Router::new(),
             devices: Vec::new(),
             names: HashMap::new(),
+            icons: HashMap::new(),
+            icon_size: 0,
             switch_communications: true,
         })
+    }
+
+    /// The icon extracted for an app during the last snapshot, if it has one.
+    pub fn icon(&self, app_key: &str) -> Option<&IconPixels> {
+        self.icons.get(app_key)?.as_ref()
     }
 
     pub fn routing_available(&self) -> bool {
@@ -194,8 +217,8 @@ impl WasapiBackend {
                 } else {
                     control.GetProcessId().unwrap_or(0)
                 };
-                let (key, name) = if system {
-                    ("system".to_string(), "System sounds".to_string())
+                let (key, name, has_icon) = if system {
+                    ("system".to_string(), "System sounds".to_string(), false)
                 } else {
                     self.identify(pid)
                 };
@@ -231,6 +254,7 @@ impl WasapiBackend {
                             volume,
                             muted,
                             peak,
+                            has_icon,
                         });
                     }
                 }
@@ -250,10 +274,10 @@ impl WasapiBackend {
         }
     }
 
-    /// Stable key and display name for a process.
-    fn identify(&mut self, pid: u32) -> (String, String) {
+    /// Stable key, display name and whether an icon is available for a process.
+    fn identify(&mut self, pid: u32) -> (String, String, bool) {
         let Some(path) = process_path(pid) else {
-            return (format!("pid:{pid}"), format!("Process {pid}"));
+            return (format!("pid:{pid}"), format!("Process {pid}"), false);
         };
         let key = path.to_lowercase();
         let name = self
@@ -263,7 +287,14 @@ impl WasapiBackend {
                 file_description(&path).unwrap_or_else(|| names::from_exe_path(&path))
             })
             .clone();
-        (key, name)
+        let size = self.icon_size;
+        let has_icon = size > 0
+            && self
+                .icons
+                .entry(key.clone())
+                .or_insert_with(|| extract_icon(&path, size))
+                .is_some();
+        (key, name, has_icon)
     }
 
     /// Step the default output device forward or back through the active devices.
@@ -298,7 +329,7 @@ impl WasapiBackend {
     /// Nudge the volume of every stream belonging to the app that owns `pid`.
     /// `delta` of `None` toggles mute instead.
     pub fn adjust_process(&mut self, pid: u32, delta: Option<f32>) -> Result<()> {
-        let (key, _) = self.identify(pid);
+        let (key, _, _) = self.identify(pid);
         let snapshot = self.snapshot()?;
         let mut found = false;
         for device in &snapshot.outputs {
@@ -522,5 +553,72 @@ fn file_description(path: &str) -> Option<String> {
         }
         let text = std::slice::from_raw_parts(pointer as *const u16, length as usize);
         names::tidy_description(&String::from_utf16_lossy(text))
+    }
+}
+
+/// The icon embedded in an executable, at `size` x `size` pixels. `None` when the file has
+/// no icon, cannot be read, or its path is too long for the extraction API.
+pub fn extract_icon(path: &str, size: u32) -> Option<IconPixels> {
+    let wide: Vec<u16> = path.encode_utf16().collect();
+    if size == 0 || size > 256 || wide.is_empty() || wide.len() >= 260 {
+        return None;
+    }
+    let mut file = [0u16; 260];
+    file[..wide.len()].copy_from_slice(&wide);
+    // SAFETY: `file` is zero-terminated; the one icon handle we receive is destroyed
+    // before returning.
+    unsafe {
+        let mut icons = [HICON::default()];
+        let found = PrivateExtractIconsW(
+            &file,
+            0,
+            size as i32,
+            size as i32,
+            Some(&mut icons),
+            None,
+            0,
+        );
+        if found == 0 || found == u32::MAX || icons[0].is_invalid() {
+            return None;
+        }
+        let pixels = icon_pixels(icons[0]);
+        let _ = DestroyIcon(icons[0]);
+        pixels
+    }
+}
+
+/// Convert an icon handle to premultiplied BGRA through the Windows Imaging Component,
+/// which handles both alpha-channel icons and old mask-only ones.
+///
+/// # Safety
+/// `icon` must be a valid icon handle, and COM must be initialised on this thread.
+unsafe fn icon_pixels(icon: HICON) -> Option<IconPixels> {
+    unsafe {
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let bitmap = wic.CreateBitmapFromHICON(icon).ok()?;
+        let converter = wic.CreateFormatConverter().ok()?;
+        converter
+            .Initialize(
+                &bitmap,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )
+            .ok()?;
+        let (mut width, mut height) = (0u32, 0u32);
+        converter.GetSize(&mut width, &mut height).ok()?;
+        if width == 0 || width != height || width > 256 {
+            return None;
+        }
+        let mut bgra = vec![0u8; (width * height * 4) as usize];
+        converter
+            .CopyPixels(std::ptr::null(), width * 4, &mut bgra)
+            .ok()?;
+        // A fully transparent icon would leave an empty hole; fall back to the letter tile.
+        let visible = bgra.iter().skip(3).step_by(4).any(|alpha| *alpha != 0);
+        visible.then_some(IconPixels { size: width, bgra })
     }
 }

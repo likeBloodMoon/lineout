@@ -79,6 +79,12 @@ pub enum DrawCmd {
         size: f32,
         color: Color,
     },
+    /// The icon of the app with this key, supplied by the platform layer.
+    AppIcon {
+        rect: Rect,
+        key: String,
+        opacity: f32,
+    },
     PushClip(Rect),
     PopClip,
 }
@@ -88,7 +94,8 @@ impl DrawCmd {
         match self {
             DrawCmd::Fill { rect, .. }
             | DrawCmd::Text { rect, .. }
-            | DrawCmd::Icon { rect, .. } => {
+            | DrawCmd::Icon { rect, .. }
+            | DrawCmd::AppIcon { rect, .. } => {
                 *rect = rect.offset(dx, dy);
             }
             DrawCmd::PushClip(rect) => *rect = rect.offset(dx, dy),
@@ -246,6 +253,9 @@ const HEADER: f32 = 38.0;
 const TITLE_ROW: f32 = 28.0;
 const SLIDER_ROW: f32 = 34.0;
 const APP_ROW: f32 = 32.0;
+/// Side of the app tile, in logical pixels. The platform layer extracts icons at this
+/// size times the scale so they are drawn without resampling.
+pub const TILE: f32 = 22.0;
 
 struct Builder<'a> {
     view: &'a View<'a>,
@@ -510,22 +520,31 @@ impl Builder<'_> {
                 let row = self.rect(PAD - 7.0, y, WIDTH - 2.0 * PAD + 14.0, APP_ROW);
                 self.fill(row, 6.0, t.hover);
             }
-            let tile = self.rect(PAD, y + 5.0, 22.0, 22.0);
-            let tile_color = if app.muted {
-                t.track
+            let tile = self.rect(PAD, y + 5.0, TILE, TILE);
+            if app.has_icon {
+                let opacity = if app.muted { 0.35 } else { 1.0 };
+                self.cmds.push(DrawCmd::AppIcon {
+                    rect: tile,
+                    key: app.key.clone(),
+                    opacity,
+                });
             } else {
-                t.tiles[names::hue_index(&app.name, t.tiles.len())]
-            };
-            self.fill(tile, 5.0, tile_color);
-            let ink = if app.muted { t.text_dim } else { rgb(0xFFFFFF) };
-            self.text(
-                tile,
-                &names::monogram(&app.name),
-                10.0,
-                true,
-                ink,
-                Align::Center,
-            );
+                let tile_color = if app.muted {
+                    t.track
+                } else {
+                    t.tiles[names::hue_index(&app.name, t.tiles.len())]
+                };
+                self.fill(tile, 5.0, tile_color);
+                let ink = if app.muted { t.text_dim } else { rgb(0xFFFFFF) };
+                self.text(
+                    tile,
+                    &names::monogram(&app.name),
+                    10.0,
+                    true,
+                    ink,
+                    Align::Center,
+                );
+            }
             self.hits.push(Hit {
                 rect: self.rect(PAD - 4.0, y, 30.0, APP_ROW),
                 target: mute,
@@ -989,7 +1008,8 @@ mod tests {
         for cmd in &f.cmds {
             if let DrawCmd::Fill { rect, .. }
             | DrawCmd::Text { rect, .. }
-            | DrawCmd::Icon { rect, .. } = cmd
+            | DrawCmd::Icon { rect, .. }
+            | DrawCmd::AppIcon { rect, .. } = cmd
             {
                 assert!(
                     rect.x.is_finite()
@@ -1239,6 +1259,45 @@ mod tests {
                 device: 0
             })
         );
+    }
+
+    #[test]
+    fn apps_with_an_icon_draw_it_instead_of_a_letter_tile() {
+        let mut rig = Rig::new();
+        rig.snap.outputs[0].apps[0].has_icon = true;
+        rig.snap.outputs[0].apps[1].has_icon = true;
+        rig.snap.outputs[0].apps[1].muted = true;
+        let f = rig.frame();
+        let icons: Vec<(&str, f32, &Rect)> = f
+            .cmds
+            .iter()
+            .filter_map(|c| match c {
+                DrawCmd::AppIcon { key, opacity, rect } => Some((key.as_str(), *opacity, rect)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(icons.len(), 2);
+        assert_eq!((icons[0].0, icons[0].1), ("c:\\apps\\spotify.exe", 1.0));
+        assert!(icons[1].1 < 0.5, "a muted app's icon is dimmed");
+        assert_eq!(
+            (icons[0].2.w, icons[0].2.h),
+            (TILE, TILE),
+            "drawn at exactly the extracted size"
+        );
+        let letters = |f: &Frame, l: &str| {
+            f.cmds
+                .iter()
+                .filter(
+                    |c| matches!(c, DrawCmd::Text { text, align: Align::Center, .. } if text == l),
+                )
+                .count()
+        };
+        assert_eq!(letters(&f, "S"), 0, "no letter tile for Spotify");
+        assert_eq!(letters(&f, "AC"), 1, "apps without an icon keep their tile");
+        // The tile is still the mute button.
+        let (x, y) = rig.hit(Target::AppMute { device: 0, app: 0 }).rect.center();
+        rig.send(Event::MouseDown { x, y });
+        assert!(rig.backend.state.outputs[0].apps[0].muted);
     }
 
     #[test]

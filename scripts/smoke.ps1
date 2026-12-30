@@ -62,6 +62,27 @@ function First-Output {
     return $lines[$at + 1]
 }
 
+# Something has to be playing for an app row, with its icon, to show up. A second
+# PowerShell loops a Windows system sound into the virtual sound card.
+$player = $null
+$wave = Get-ChildItem "$env:SystemRoot\Media\*.wav" -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($wave) {
+    $loop = "`$p = New-Object System.Media.SoundPlayer '$($wave.FullName)'; `$p.PlayLooping(); Start-Sleep -Seconds 120"
+    $player = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-Command', $loop -PassThru -WindowStyle Hidden
+    Start-Sleep -Seconds 3
+    $state = Join-Path $Out 'apps.txt'
+    $p = Start-Process -FilePath $Exe -ArgumentList '--selftest', $state -PassThru -Wait
+    $playing = Select-String -Path $state -Pattern '^    .*, icon$'
+    if ($playing) {
+        "ok  an app that is playing is listed with its icon -> $($playing[0].Line.Trim())" | Tee-Object -FilePath $report -Append
+    } else {
+        Get-Content $state | Tee-Object -FilePath $report -Append
+        throw 'no playing app was listed with an icon'
+    }
+} else {
+    'no system sound file found: skipped the icon check' | Tee-Object -FilePath $report -Append
+}
+
 $before = First-Output
 if ($null -eq $before) {
     'no output device: skipped the click-through test' | Tee-Object -FilePath $report -Append
@@ -123,6 +144,8 @@ if ($null -eq $before) {
     if ($after -ne $before) { throw "device not restored: was '$before', now '$after'" }
     'ok  device left exactly as found' | Tee-Object -FilePath $report -Append
 }
+
+if ($player -and -not $player.HasExited) { $player.Kill() }
 
 # A second copy must leave at once and not disturb the first.
 $second = Start-Process -FilePath $Exe -PassThru

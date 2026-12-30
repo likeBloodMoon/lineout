@@ -20,6 +20,9 @@ pub struct App {
     pub muted: bool,
     /// 0.0 ..= 1.0, the loudest sample in the last few milliseconds.
     pub peak: f32,
+    /// The platform layer has this app's icon and can draw it; otherwise a letter tile
+    /// is shown.
+    pub has_icon: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -30,6 +30,8 @@ jobs:
   windows:
     name: App (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -87,6 +89,19 @@ jobs:
           }
           Copy-Item target/release/lineout.exe out/lineout.exe
           "{0:N0} bytes" -f (Get-Item out/lineout.exe).Length | Tee-Object out/size.txt
+
+      # For looking at the rendered images while developing: a commit whose message
+      # contains [results] also pushes them to a throwaway branch.
+      - name: Publish results to a branch
+        if: always() && contains(github.event.head_commit.message, '[results]')
+        shell: bash
+        run: |
+          cd out
+          git init -q -b results
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A && git commit -q -m "CI results for ${{ github.sha }}"
+          git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" results:ci-results-${{ matrix.os }}
 
       - name: Keep the results
         if: always()

@@ -156,6 +156,7 @@ impl FakeBackend {
             volume,
             muted: false,
             peak: 0.0,
+            has_icon: false,
         };
         Self::new(Snapshot {
             outputs: vec![

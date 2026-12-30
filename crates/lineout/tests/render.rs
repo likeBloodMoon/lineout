@@ -94,3 +94,50 @@ fn demo_frames_render() {
         assert!(std::fs::metadata(&file).expect("file").len() > 3000);
     }
 }
+
+#[test]
+fn app_icons_are_drawn_when_registered() {
+    let _session = Session::start();
+    let theme = Theme::dark();
+    let mut backend = FakeBackend::sample();
+    let mut snapshot = backend.snapshot().expect("snapshot");
+    snapshot.outputs[0].apps[0].has_icon = true;
+    let key = snapshot.outputs[0].apps[0].key.clone();
+    let view = View {
+        theme: &theme,
+        scale: 2.0,
+        max_height: 4000.0,
+        show_inputs: true,
+        corner_radius: 0.0,
+    };
+    let frame = ui::build(&snapshot, &UiState::default(), &view);
+
+    let render = |renderer: &mut Renderer, name: &str| {
+        let file = out(name);
+        renderer.png(&frame, &file).expect("png");
+        std::fs::read(&file).expect("read")
+    };
+    let mut renderer = Renderer::new().expect("renderer");
+    let without = render(&mut renderer, "icon-missing.png");
+
+    // A solid, fully opaque green square stands in for an icon.
+    let size = 44u32;
+    let green: Vec<u8> = [0u8, 200, 0, 255]
+        .iter()
+        .copied()
+        .cycle()
+        .take((size * size * 4) as usize)
+        .collect();
+    assert!(!renderer.has_icon(&key));
+    renderer.set_icon(&key, size, &green[..8]);
+    assert!(
+        !renderer.has_icon(&key),
+        "pixel data of the wrong length is refused"
+    );
+    renderer.set_icon(&key, size, &green);
+    assert!(renderer.has_icon(&key));
+    let with = render(&mut renderer, "icon-present.png");
+    assert_ne!(without, with, "the icon must change the picture");
+    // Rendering twice gives the same bytes: the bitmap cache does not leak between targets.
+    assert_eq!(with, render(&mut renderer, "icon-present-again.png"));
+}

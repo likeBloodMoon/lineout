@@ -111,13 +111,9 @@ fn describe(snapshot: &Snapshot) -> String {
                 d.apps.len()
             );
             for a in &d.apps {
-                let _ = writeln!(
-                    out,
-                    "    {}: {}%{}",
-                    a.name,
-                    percent(a.volume),
-                    if a.muted { ", muted" } else { "" }
-                );
+                let muted = if a.muted { ", muted" } else { "" };
+                let icon = if a.has_icon { ", icon" } else { "" };
+                let _ = writeln!(out, "    {}: {}%{muted}{icon}", a.name, percent(a.volume));
             }
         }
     }
@@ -136,6 +132,7 @@ fn describe(snapshot: &Snapshot) -> String {
 
 fn self_test(report: &Path) -> Result<(), String> {
     let mut backend = WasapiBackend::new().map_err(|e| e.to_string())?;
+    backend.icon_size = 32;
     let mut snapshot = backend.snapshot().map_err(|e| e.to_string())?;
     backend.refresh_peaks(&mut snapshot);
     std::fs::write(report, describe(&snapshot))
