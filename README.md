@@ -22,6 +22,10 @@
 
 <p align="center"><sub>Recorded from Lineout's own drawing and input code, running on sample devices.</sub></p>
 
+<p align="center">
+  <img src="docs/themes.png" width="720" alt="The Lineout panel in dark and in light theme">
+</p>
+
 ## What it does
 
 Click the tray icon and you get every output device, every app playing on it, and your
@@ -93,7 +97,7 @@ the process alone is responsible for; the working set is what it occupies in RAM
 | State | Private memory | Working set |
 | --- | --- | --- |
 | Started, panel never opened | 1.7 – 1.9 MB | 9 – 12 MB |
-| Panel open | 7.1 – 7.8 MB | 15 – 28 MB |
+| Panel open | 6.9 – 7.8 MB | 15 – 28 MB |
 | Panel closed again | 5.3 – 6.0 MB | 1.2 – 1.3 MB |
 | After opening and closing it 60 more times | 5.0 – 5.3 MB | 1.3 MB |
 
@@ -112,6 +116,11 @@ Every push is tested on real Windows machines: unit tests of the layout and inpu
 tests against a live audio stack (each one restores what it changed), and a run of the
 actual program in which its window is clicked and typed into while a second process checks
 that the sound card really followed.
+
+<p align="center">
+  <img src="docs/live-window.png" width="372" alt="The Lineout window on a test machine, listing a virtual sound card's devices">
+  <br><sub>The window as captured on the test machine during that run, showing its virtual sound card.</sub>
+</p>
 
 ## What is coming
 
