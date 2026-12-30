@@ -536,14 +536,19 @@ impl Builder<'_> {
                 };
                 self.fill(tile, 5.0, tile_color);
                 let ink = if app.muted { t.text_dim } else { rgb(0xFFFFFF) };
-                self.text(
-                    tile,
-                    &names::monogram(&app.name),
-                    10.0,
-                    true,
-                    ink,
-                    Align::Center,
-                );
+                if app.key == "system" {
+                    // Windows' own sounds have no program behind them; show a speaker.
+                    self.icon(tile, Glyph::Volume2, 12.0, ink);
+                } else {
+                    self.text(
+                        tile,
+                        &names::monogram(&app.name),
+                        10.0,
+                        true,
+                        ink,
+                        Align::Center,
+                    );
+                }
             }
             self.hits.push(Hit {
                 rect: self.rect(PAD - 4.0, y, 30.0, APP_ROW),

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (0.2)
+
+- Each app shows its real icon; programs without one keep a letter tile, and Windows'
+  system sounds show a speaker.
+
 ## 0.1.0
 
 First release.
