@@ -5,6 +5,8 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  # Run by hand from the Actions tab to publish a release of the version in Cargo.toml.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -98,7 +100,7 @@ jobs:
     name: Release
     permissions:
       contents: write
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: [core, windows]
     runs-on: windows-2025
     steps:
@@ -106,18 +108,23 @@ jobs:
       - name: Build
         run: cargo build --release --locked
       - name: Package
+        id: package
         shell: pwsh
         run: |
-          $name = "lineout-${{ github.ref_name }}-windows-x64"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $name = "lineout-v$version-windows-x64"
           New-Item -ItemType Directory $name | Out-Null
           Copy-Item target/release/lineout.exe, LICENSE, README.md $name
           Compress-Archive -Path $name -DestinationPath "$name.zip"
           (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower() + "  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
+          "tag=v$version" >> $env:GITHUB_OUTPUT
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.package.outputs.tag }}
+          name: Lineout ${{ steps.package.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           files: |
             lineout-*.zip
             lineout-*.zip.sha256
-          generate_release_notes: false
           body_path: docs/RELEASE_NOTES.md
