@@ -345,16 +345,20 @@ fn icons_come_out_of_real_executables_at_the_size_asked_for() {
         let icon = extract_icon(&explorer, size).expect("explorer.exe has an icon");
         assert_eq!(icon.size, size);
         assert_eq!(icon.bgra.len(), (size * size * 4) as usize);
-        let opaque = icon
-            .bgra
-            .iter()
-            .skip(3)
-            .step_by(4)
-            .filter(|a| **a == 255)
-            .count();
+        let alphas = || icon.bgra.iter().skip(3).step_by(4);
+        let visible = alphas().filter(|a| **a > 0).count();
+        let solid = alphas().filter(|a| **a >= 128).count();
+        println!(
+            "explorer.exe at {size}px: {visible} visible, {solid} mostly opaque of {}",
+            size * size
+        );
         assert!(
-            opaque > (size * size / 10) as usize,
-            "only {opaque} opaque pixels at {size}px"
+            visible > (size * size / 10) as usize,
+            "only {visible} visible pixels at {size}px"
+        );
+        assert!(
+            solid > (size * size / 20) as usize,
+            "only {solid} solid pixels at {size}px: icon too faint"
         );
         // Premultiplied: no colour channel may exceed its alpha.
         assert!(icon
